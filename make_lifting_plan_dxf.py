@@ -453,7 +453,7 @@ d_hook = msp.add_linear_dim(base=(EX + TX - 2600, EY), p1=e(TX - TR, 0), p2=hook
                             dxfattribs={"layer": "DIM"})
 d_hook.render()
 
-# ================================================================ PLAN VIEW (crane axis horizontal, front to the left)
+# ================================================================ PLAN VIEW (built with the crane axis horizontal, then turned 90 deg)
 PX, PY = px(620), py(211.7)
 SP = 7000 / (350.58 - 278.52)
 CX_PDF, CY_PDF = 278.52, 203.9
@@ -476,6 +476,7 @@ def p_r180(x, y):  # superstructure turned 180 deg: counterweight over the front
     return (PX + (y - CY_PDF) * SP, PY + (x - CX_PDF) * SP)
 
 
+_plan_start = len(msp)
 n_pl = 0
 for d in DRAWINGS:
     w = round(d.get("width") or 0, 2)
@@ -556,24 +557,36 @@ for s_ in (-1, 1):
     L((lx_c, ly_c), (lx_c, ys), "SLING")
 
 C((PX, PY), R_WORK, "RADIUS")
-msp.add_leader([(PX - 4300, PY + 4180), (PX - 7800, PY + 8600), (PX - 13500, PY + 8600)],
-               dimstyle="DIM125", dxfattribs={"layer": "TEXT"})
-T("Working radius: 6.0m / %.1fT" % CAP, (PX - 13500, PY + 8750), 2.4)
-T("CARGO 11.018 x 2.507 x 2.972 m - 76T", (lx_c + 2100, ly_c + 1600), 2.0, align=TA.MIDDLE_CENTER, rotation=90)
-T("6-AXLE TRAILER", (lx_c + 2100, ly_c - 4300), 2.0, align=TA.MIDDLE_CENTER, rotation=90)
-T("REAR", (PX + REAR_OR - 1500, PY + 1900), 1.8, align=TA.MIDDLE_CENTER)
-T("FRONT", (PX - 8800, PY + 1900), 1.8, align=TA.MIDDLE_CENTER)
-T("MAT 1.0 x 3.0 m", (PX + REAR_OR, PY + HALF_LAT + MAT_R[1] / 2 + 300), 1.6, align=TA.BOTTOM_CENTER)
-T("MAT 1.5 x 1.5 m", (PX - FRONT_OR, PY + HALF_LAT + MAT_F[1] / 2 + 300), 1.6, align=TA.BOTTOM_CENTER)
 
-# plan dimensions
-DIMH((PX - FRONT_OR, PY + HALF_LAT), (PX + REAR_OR, PY + HALF_LAT), PY + 7600)
-DIMH((PX, PY), (PX + R_WORK, PY), PY + 6500)
-DIMV((PX - FRONT_OR, PY + HALF_LAT), (PX - FRONT_OR, PY - HALF_LAT), PX - 7300)
-ych = PY - 6300
-DIMH((PX, PY), (PX + REAR_OR, PY - HALF_LAT), ych)
-DIMH((PX + REAR_OR + MAT_R[0] / 2, PY - HALF_LAT), (PX + R_WORK - TRAILER_HALF, PY - 4000), ych - 1100,
-     location=(PX + REAR_OR + 300, ych - 1100 + 150))
+# turn the whole plan 90 deg clockwise about the slew centre:
+# crane front up, rear (boom) down, trailer + prime mover horizontal below the crane
+from ezdxf.math import Matrix44
+_m = Matrix44.chain(Matrix44.translate(-PX, -PY, 0), Matrix44.z_rotate(-math.pi / 2), Matrix44.translate(PX, PY, 0))
+for _ent in list(msp)[_plan_start:]:
+    _ent.transform(_m)
+ly_c = PY - R_WORK                                   # cargo centre after the turn
+
+c45 = R_WORK * math.cos(math.radians(45))
+msp.add_leader([(PX - c45, PY + c45), (PX - 8000, PY + 7600), (PX - 14000, PY + 7600)],
+               dimstyle="DIM125", dxfattribs={"layer": "TEXT"})
+T("Working radius: 6.0m / %.1fT" % CAP, (PX - 14000, PY + 7750), 2.4)
+T("CARGO 11.018 x 2.507 x 2.972 m - 76T", (PX, ly_c - 2200), 2.0, align=TA.TOP_CENTER)
+T("6-AXLE TRAILER", (PX, ly_c - 3100), 2.0, align=TA.TOP_CENTER)
+T("FRONT", (PX - 2000, PY + 7500), 1.8, align=TA.MIDDLE_RIGHT)
+T("REAR", (PX - 2000, PY - 3000), 1.8, align=TA.MIDDLE_RIGHT)
+T("MAT 1.0 x 3.0 m", (PX + HALF_LAT, PY - REAR_OR + MAT_R[0] / 2 + 200), 1.6, align=TA.BOTTOM_CENTER)
+T("MAT 1.5 x 1.5 m", (PX + HALF_LAT, PY + FRONT_OR + MAT_F[1] / 2 + 200), 1.6, align=TA.BOTTOM_CENTER)
+
+# plan dimensions (measured)
+DIMV((PX - HALF_LAT, PY + FRONT_OR), (PX - HALF_LAT, PY - REAR_OR), PX - 6700)
+DIMH((PX - HALF_LAT, PY + FRONT_OR), (PX + HALF_LAT, PY + FRONT_OR), PY + 9300)
+DIMV((PX + HALF_LAT + 1600, PY), (PX + HALF_LAT, PY - REAR_OR), PX + 6200)
+DIMV((PX + HALF_LAT + 1600, PY), (PX + TANK_L / 2 + 300, ly_c), PX + 7200)
+msp.add_linear_dim(base=(PX + 2300, PY), p1=(PX + 2650, PY - REAR_OR - MAT_R[0] / 2),
+                   p2=(PX + 2650, PY - R_WORK + TRAILER_HALF), angle=90, dimstyle="DIM125",
+                   location=(PX + 1500, PY - REAR_OR - MAT_R[0] / 2 - 120),
+                   dxfattribs={"layer": "DIM"}).render()
+L((PX + 1600, PY), (PX + HALF_LAT + 1700, PY), "CENTER")
 
 # ================================================================ LIFTING TABLE (left)
 lx1, lx2 = px(48), px(164)
