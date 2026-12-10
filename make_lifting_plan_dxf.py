@@ -114,48 +114,6 @@ T("11.0m x 2.386 x 2.5634m", (px(310), H - 21 * H / 503), 2.2, align=TA.MIDDLE_C
 T("TRAILER ARRANGEMENT FOR TRANSPORTATION", ((px(403) + W) / 2, (hy1 + H) / 2), 2.8,
   align=TA.MIDDLE_CENTER)
 
-# ---------------------------------------------------------------- title block
-tx = [px(v) for v in (524.25, 538.75, 567, 646.25, 679.25, 711.25)] + [W]
-tyv = [py(v) for v in (432, 440.5, 449.5, 458, 488, 496.75, 505.5, 515)]
-X0, X1, X2, X3, X4, X5, X6 = tx
-Y0, Y1, Y2, Y3, Y4, Y5, Y6, Y7 = tyv
-RECT(X0, Y7, X6, Y0, "TITLE", lineweight=35)
-for y in (Y1, Y2, Y3, Y4, Y5, Y6):
-    L((X0, y), (X6, y), "TITLE")
-for x in (X1, X2, X3, X4, X5):
-    L((x, Y0), (x, Y3), "TITLE")
-L((X3, Y3), (X3, Y4), "TITLE")
-L((X2, Y4), (X2, Y7), "TITLE")
-xs_sheet = px(707.5)
-L((xs_sheet, Y6), (xs_sheet, Y7), "TITLE")
-
-
-def cell(txt, xa, xb, ya, yb, h=2.0):
-    T(txt, ((xa + xb) / 2, (ya + yb) / 2), h, layer="TITLE", align=TA.MIDDLE_CENTER)
-
-
-rev = ["0", "10.4.2026", "Issued for review", "V.T", "H.Q", "N.D"]
-hdr = ["REV", "DATE", "DESCRIPTION", "DRW", "CHK", "APP"]
-for i, (a, b) in enumerate(zip(rev, hdr)):
-    cell(a, tx[i], tx[i + 1], Y2, Y1)
-    cell(b, tx[i], tx[i + 1], Y3, Y2)
-T("CONTRACTOR", (X0 + 150, Y3 - 350), 1.2, layer="TITLE", align=TA.TOP_LEFT)
-T("[LOGO]", ((X0 + X3) / 2, (Y3 + Y4) / 2 + 600), 3.0, layer="TITLE", align=TA.MIDDLE_CENTER)
-T("VIETNAM GLOBAL TRANSPORT CORPORATION", ((X0 + X3) / 2, Y4 + 450), 2.0, layer="TITLE",
-  align=TA.MIDDLE_CENTER)
-T("CLIENT:", (X3 + 150, Y3 - 350), 1.8, layer="TITLE", align=TA.TOP_LEFT)
-T("PROJECT", (X0 + 150, (Y4 + Y5) / 2), 1.9, layer="TITLE", align=TA.MIDDLE_LEFT)
-T("TYPE", (X0 + 150, (Y5 + Y6) / 2), 1.9, layer="TITLE", align=TA.MIDDLE_LEFT)
-T("SCALE", (X0 + 150, (Y6 + Y7) / 2), 1.9, layer="TITLE", align=TA.MIDDLE_LEFT)
-cell("LIFTING PLAN", X2, X6, Y6, Y5, 2.0)
-T("DRAWING No.", (X2 + 150, Y6 - 150), 1.0, layer="TITLE", align=TA.TOP_LEFT)
-cell("LSP DWG LS2 GEN 01", X2, xs_sheet, Y7, Y6, 2.0)
-T("SHEET", (xs_sheet + 150, Y6 - 150), 1.0, layer="TITLE", align=TA.TOP_LEFT)
-cell("1 OF 1", xs_sheet, X6, Y7, Y6, 2.0)
-# revision triangle mark
-tcx, tcy = (X0 + X1) / 2, (Y1 + Y2) / 2
-PL([(tcx - 450, tcy - 350), (tcx + 450, tcy - 350), (tcx, tcy + 450)], "CRANE-RED", close=True)
-
 # ================================================================ PDF GEOMETRY
 # Crane, trailer, prime mover, load and slings are taken from the vector PDF
 # (AutoCAD plot) and placed at real size (mm).
@@ -165,6 +123,55 @@ import pymupdf
 PDF = sys.argv[1]
 page = pymupdf.open(PDF)[0]
 DRAWINGS = page.get_drawings()
+
+# ---------------------------------------------------------------- title block
+# Copied 1:1 from the title block of the PDF (lines, texts, logo), anchored to the
+# bottom-right corner of the frame. 1 PDF point = 25.4/72 mm on paper, x125.
+ST = 25.4 / 72 * K
+TB_R, TB_B = 1171.32, 821.72           # PDF: right / bottom edge of the title block
+TB_BOX = pymupdf.Rect(805, 690, 1175, 825)
+
+
+def xt(x, y):
+    return (W - (TB_R - x) * ST, (TB_B - y) * ST)
+
+
+doc.layers.add("TITLE-LABEL", color=3)
+doc.styles.add("ARIALBD", font="arialbd.ttf")
+VALUES = {"1", "11.04.2026", "Issued for review", "VIETNAM GLOBAL TRANSPORT CORPORATION",
+          "LIFTING PLAN FOR HP HEATER ONTO TRAILER", "VGT - DWG - FR - C001"}
+for dwg in DRAWINGS:
+    r = dwg["rect"]
+    if not TB_BOX.contains(r) or not (dwg.get("width") or 0):
+        continue
+    for it in dwg["items"]:
+        if it[0] != "l":
+            continue
+        a_, b_ = it[1], it[2]
+        if r.width < 20 and r.height < 15 and r.x1 < 830:            # revision triangle
+            layer = "CRANE-RED"
+        elif abs(a_.y - b_.y) < 0.05 and abs(a_.x - b_.x) < 45 and a_.y > 730:   # underlines
+            layer = "TITLE-LABEL"
+        else:
+            layer = "TITLE"
+        msp.add_line(xt(a_.x, a_.y), xt(b_.x, b_.y),
+                     dxfattribs={"layer": layer, "lineweight": 35 if dwg["width"] > 0.5 else 18})
+for blk in page.get_text("dict")["blocks"]:
+    for ln in blk.get("lines", []):
+        for sp in ln["spans"]:
+            if not TB_BOX.contains(pymupdf.Rect(sp["bbox"])) or not sp["text"].strip():
+                continue
+            txt = sp["text"].strip()
+            t = msp.add_text(txt, height=sp["size"] * 0.716 * ST, dxfattribs={
+                "layer": "TITLE" if txt in VALUES else "TITLE-LABEL",
+                "style": "ARIALBD" if "Bold" in sp["font"] else "ARIAL"})
+            t.set_placement(xt(*sp["origin"]), align=TA.LEFT)
+# logo (raster, file VGT_logo.png must stay next to the DXF)
+logo_def = doc.add_image_def(filename="VGT_logo.png", size_in_pixel=(348, 131))
+lx0, ly0 = xt(893.0, 759.1)
+lx1_, ly1_ = xt(955.7, 735.4)
+msp.add_image(logo_def, insert=(lx0, ly0), size_in_units=(lx1_ - lx0, ly1_ - ly0),
+              dxfattribs={"layer": "TITLE"})
 LW = {0.12: 5, 0.24: 9, 0.48: 18, 0.6: 20, 0.72: 25, 0.96: 35, 1.68: 50}
 
 
