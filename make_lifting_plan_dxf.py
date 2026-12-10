@@ -76,14 +76,14 @@ def MT(txt, p, h=2.5, layer="TEXT", width=None):
     return m
 
 
-def DIMH(p1, p2, y, override=None):
-    d = msp.add_linear_dim(base=(p1[0], y), p1=p1, p2=p2, dimstyle="DIM125",
+def DIMH(p1, p2, y, override=None, text="<>", location=None):
+    d = msp.add_linear_dim(base=(p1[0], y), p1=p1, p2=p2, dimstyle="DIM125", text=text, location=location,
                            override=override or {}, dxfattribs={"layer": "DIM"})
     d.render()
 
 
-def DIMV(p1, p2, x):
-    d = msp.add_linear_dim(base=(x, p1[1]), p1=p1, p2=p2, angle=90, dimstyle="DIM125",
+def DIMV(p1, p2, x, text="<>"):
+    d = msp.add_linear_dim(base=(x, p1[1]), p1=p1, p2=p2, angle=90, dimstyle="DIM125", text=text,
                            dxfattribs={"layer": "DIM"})
     d.render()
 
@@ -156,213 +156,178 @@ cell("1 OF 1", xs_sheet, X6, Y7, Y6, 2.0)
 tcx, tcy = (X0 + X1) / 2, (Y1 + Y2) / 2
 PL([(tcx - 450, tcy - 350), (tcx + 450, tcy - 350), (tcx, tcy + 450)], "CRANE-RED", close=True)
 
+# ================================================================ PDF GEOMETRY
+# Crane, trailer, prime mover, load and slings are taken from the vector PDF
+# (AutoCAD plot) and placed at real size (mm).
+import sys
+import pymupdf
+
+PDF = sys.argv[1]
+page = pymupdf.open(PDF)[0]
+DRAWINGS = page.get_drawings()
+LW = {0.12: 5, 0.24: 9, 0.48: 18, 0.6: 20, 0.72: 25, 0.96: 35, 1.68: 50}
+
+
+def bez(p0, p1, p2, p3, n=10):
+    out = []
+    for i in range(1, n + 1):
+        t = i / n
+        a, b, c, d = (1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3
+        out.append((a * p0.x + b * p1.x + c * p2.x + d * p3.x, a * p0.y + b * p1.y + c * p2.y + d * p3.y))
+    return out
+
+
+def chains(path):
+    """Split a PDF path into point chains (lists of (x, y) in PDF points)."""
+    res, cur = [], []
+    for it in path["items"]:
+        kind = it[0]
+        if kind == "qu":
+            q = it[1]
+            res.append([(q.ul.x, q.ul.y), (q.ur.x, q.ur.y), (q.lr.x, q.lr.y), (q.ll.x, q.ll.y), (q.ul.x, q.ul.y)])
+            continue
+        if kind == "re":
+            r = it[1]
+            res.append([(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1), (r.x0, r.y0)])
+            continue
+        start = it[1]
+        if not cur or abs(cur[-1][0] - start.x) > 1e-3 or abs(cur[-1][1] - start.y) > 1e-3:
+            if len(cur) > 1:
+                res.append(cur)
+            cur = [(start.x, start.y)]
+        if kind == "l":
+            cur.append((it[2].x, it[2].y))
+        elif kind == "c":
+            cur.extend(bez(*it[1:5]))
+    if len(cur) > 1:
+        if path.get("closePath"):
+            cur.append(cur[0])
+        res.append(cur)
+    return res
+
+
+def inside(r, box):
+    x0, y0, x1, y1 = box
+    return r.x0 >= x0 and r.x1 <= x1 and r.y0 >= y0 and r.y1 <= y1
+
+
+def place(boxes, keep, xform, layer_of):
+    n = 0
+    for d in DRAWINGS:
+        w = round(d.get("width") or 0, 2)
+        r = d["rect"]
+        if w == 0 or not any(inside(r, b) for b in boxes) or not keep(d, w, r):
+            continue
+        layer = layer_of(d, w, r)
+        for ch in chains(d):
+            pts = [xform(x, y) for x, y in ch]
+            if len(pts) == 2:
+                msp.add_line(pts[0], pts[1], dxfattribs={"layer": layer, "lineweight": LW.get(w, 13)})
+            else:
+                msp.add_lwpolyline(pts, dxfattribs={"layer": layer, "lineweight": LW.get(w, 13)})
+            n += 1
+    return n
+
+
+doc.layers.add("CRANE-DETAIL", color=8)
+doc.layers.add("LOAD-PDF", color=7)
+doc.layers.get("TRAILER").color = 7
+
 # ================================================================ ELEVATION
-EX, EY = px(222.3), py(319.3)  # crane slew centre on ground line
+EX, EY = px(222.3), py(319.3)          # slewing centre on ground line (sheet mm)
+SE = 7000 / (706.8 - 634.8)            # mm per PDF point (working radius 7000)
+XC_PDF, YG_PDF = 634.8, 333.9          # crane centre line / ground line in the PDF
 
 
-def e(x, y):
-    return (EX + x, EY + y)
+def xe(x, y):  # mirrored so the load sits on the left, as in the original sheet
+    return (EX - (x - XC_PDF) * SE, EY + (YG_PDF - y) * SE)
 
 
-L(e(-14500, 0), e(7300, 0), "CRANE")  # ground line
-
-# --- crane carrier (end view) and outriggers
-for s in (-1, 1):
-    xo = s * 4150
-    RECT(*e(xo - 650, 0), *e(xo + 650, 120), "OUTRIGGER")          # float pad
-    PL([e(xo - 300, 120), e(xo, 300), e(xo + 300, 120)], "OUTRIGGER", close=True)
-    RECT(*e(xo - 120, 300), *e(xo + 120, 1900), "OUTRIGGER")       # jack
-    RECT(*e(s * 1500, 1650), *e(xo + s * -0 , 1900), "OUTRIGGER")  # beam
-RECT(*e(-1500, 450), *e(1500, 2350))                       # carrier body
-for x in (-1300, -700, 700, 1300):                         # tyres
-    RECT(*e(x - 280, 0), *e(x + 280, 1100))
-RECT(*e(-1500, 1100), *e(1500, 1300))
-L(e(-1500, 1900), e(1500, 1900))
-# superstructure
-RECT(*e(-1300, 2350), *e(1300, 2650))                       # slew ring
-PL([e(-2100, 2650), e(-2100, 3700), e(-1700, 4100), e(-200, 4100), e(-200, 2650)], close=True)  # cab
-RECT(*e(-1700, 3300), *e(-500, 3900))                       # cab window
-RECT(*e(-200, 2650), *e(4500, 3300))                        # turntable deck
-RECT(*e(1800, 3300), *e(4500, 4100))                        # counterweight
-for y in (2850, 3050):
-    L(e(1800, y), e(4500, y))
-C(e(3000, 3700), 380)                                       # winch drum
-C(e(3000, 3700), 150)
-
-# --- boom
-foot = e(1500, 3700)
-head = (EX - 7000, EY + 3700 + math.sqrt(17700 ** 2 - 8500 ** 2))
-ang = math.atan2(head[1] - foot[1], head[0] - foot[0])
-ux, uy = math.cos(ang), math.sin(ang)
-nx, ny = -uy, ux
-blen = 17700
+def keep_e(d, w, r):
+    if w == 0.12 and r.y1 < 310:                                   # 17700 dim + note leader
+        return False
+    if w == 0.12 and inside(r, (655, 280, 692, 334.5)) and r.width < 0.3 and r.height > 20:
+        return False                                               # "350" extension lines
+    if inside(r, (660, 284, 694, 295)):                            # "350" dimension line
+        return False
+    return True
 
 
-def bp(t, off):
-    return (foot[0] + ux * t + nx * off, foot[1] + uy * t + ny * off)
+def layer_e(d, w, r):
+    if r.x0 >= 688:
+        return "LOAD-PDF" if r.y1 < 323 else "TRAILER"
+    return "CRANE-DETAIL" if w <= 0.24 else "CRANE"
 
 
-w0, w1 = 550, 320
-PL([bp(0, -w0), bp(blen, -w1), bp(blen, w1), bp(0, w0)], close=True)
-for t in (6200, 11800):                                      # telescopic joints
-    wo = w0 + (w1 - w0) * t / blen
-    L(bp(t - 250, -wo - 120), bp(t - 250, wo + 120))
-    L(bp(t, -wo - 120), bp(t, wo + 120))
-C(foot, 250)
-# boom head sheave
-C(head, 450)
-C(head, 120)
-# luffing cylinder
-cyl_a = e(-300, 2700)
-cyl_b = bp(7000, w0)
-PL([cyl_a, cyl_b], lineweight=50)
-L((cyl_a[0] + 180, cyl_a[1]), bp(3800, w0 + 120))
-C(cyl_a, 180)
+n_e = place([(575, 120, 723, 334.0)], keep_e, xe, layer_e)
+L((EX - 15000, EY), (EX + 7000, EY), "CRANE", lineweight=50)   # ground line
 
-# --- hoist rope, hook block
-hook_y = EY + 8500
-for dx in (-120, 120):
-    L((head[0] + dx, head[1] - 450), (head[0] + dx, hook_y + 500))
-C((head[0], hook_y), 420, "CRANE-RED")
-C((head[0], hook_y), 160, "CRANE-RED")
-PL([(head[0] - 250, hook_y - 420), (head[0] - 150, hook_y - 800), (head[0] + 150, hook_y - 800),
-    (head[0] + 250, hook_y - 420)])
-hp = (head[0], hook_y - 850)
-A((head[0], hook_y - 1000), 160, 180, 360)
-
-# --- trailer (end view) and HP heater
-LX = EX - 7000
-deck = 1450
-def le(x, y):
-    return (LX + x, EY + y)
-RECT(*le(-1650, deck - 300), *le(1650, deck))                 # deck
-for x in (-1350, -750, 750, 1350):
-    RECT(*le(x - 220, 0), *le(x + 220, 800), "TRAILER")
-RECT(*le(-1650, 800), *le(1650, 1150), "TRAILER")
-L(le(0, -300), le(0, deck - 300), "CENTER")
-RECT(*le(-1193, deck), *le(1193, deck + 2563), "LOAD")      # saddle / frame
-Rl = 1100
-lc = le(0, deck + 1281)
-C(lc, Rl, "LOAD", lineweight=35)
-L((LX - Rl - 300, lc[1]), (LX + Rl + 300, lc[1]), "CENTER")
-L((LX, lc[1] - Rl - 300), (LX, lc[1] + Rl + 300), "CENTER")
-C(le(0, deck + 2563 + 150), 220, "LOAD")                      # lifting lug
-d = hp[1] - lc[1]
-alpha = math.asin(Rl / d)
-for s in (-1, 1):
-    tang = (lc[0] + s * Rl * math.cos(alpha), lc[1] + Rl * math.sin(alpha))
-    L(hp, tang, "SLING")
-A(lc, Rl + 40, 180 - math.degrees(alpha), 360 + math.degrees(alpha), "SLING")
-
-# leader + label
-sy = EY + 6000
-sx = hp[0] - (hp[1] - sy) * math.tan(alpha) * 1.0
-L((sx - 150, sy), (EX - 11200, sy), "TEXT")
+# label for slings (left of the mirrored load)
+sy = EY + 4300
+L((EX - 7000 - 720, sy), (EX - 11200, sy), "TEXT")
 T("Round slings", (EX - 11300, sy), 3.2, align=TA.MIDDLE_RIGHT)
 
-# crane data box
-bx1, by1 = EX + 3950, EY + 4700
-bx2, by2 = EX + 11000, EY + 9300
+# crane data box with leader to the superstructure
+bx1, by1 = EX + 5600, EY + 6000
+bx2, by2 = EX + 12600, EY + 10600
 RECT(bx1, by1, bx2, by2, "TEXT")
 MT("XCMG QAY200\\PMain boom: 17.7m\\PCounterweight: 64T\\PWorking radius: 7.0m\\PCapacity: 78.0T",
    (bx1 + 200, by2 - 200), 3.0, width=6800)
-msp.add_leader([(bx1 + 1000, by1), (bx1 + 1000, by1 - 300), (EX + 3000, EY + 4100)],
+msp.add_leader([(bx1 + 1000, by1), (bx1 + 1000, by1 - 600), (EX + 3800, EY + 3800)],
                dimstyle="DIM125", dxfattribs={"layer": "TEXT"})
 
-# dimensions
-DIMH(e(-5350, 0), e(-4150, 0), EY - 1200)
-DIMH(e(-4150, 0), e(4150, 0), EY - 1200)
-DIMH((LX, EY), e(0, 0), EY - 4200)
+# outrigger jacks in the PDF side view: x = 584.7 / 683.6 pt; trailer edge at 690.3 pt
+jl, jr = xe(683.6, YG_PDF)[0], xe(584.7, YG_PDF)[0]
+tr_edge = xe(690.3, YG_PDF)[0]
+# dimension texts follow the original sheet (1200 / 8300); see note in README
+DIMH((tr_edge, EY), (jl, EY), EY - 1200, text="1200", location=(tr_edge - 1100, EY - 1200 + 150))
+DIMH((jl, EY), (jr, EY), EY - 1200, text="8300")
+DIMH((EX - 7000, EY), (EX, EY), EY - 4200)
 
 # ================================================================ PLAN VIEW
-PX, PY = px(620), py(211.7)  # slew centre
+PX, PY = px(620), py(211.7)            # slewing centre (sheet mm)
+SP = 7000 / (350.58 - 278.52)          # mm per PDF point (slew centre -> trailer centreline)
+CX_PDF, CY_PDF = 278.52, 203.9
 
 
-def p(x, y):
-    return (PX + x, PY + y)
+def xp(x, y):  # rotated 90 deg clockwise: counterweight right, trailer below, truck left
+    dx, dy = x - CX_PDF, y - CY_PDF
+    return (PX - dy * SP, PY - dx * SP)
 
 
-# working radius
-C(p(0, 0), 7000, "RADIUS")
-L(p(0, -7600), p(0, 7600), "CENTER")
-L(p(-15500, 0), p(4500, 0), "CENTER")
-msp.add_leader([p(-5000, 4900), p(-8200, 8300), p(-13000, 8300)],
+def keep_p(d, w, r):
+    if w in (0.12, 0.24) and inside(r, (204, 234, 223, 260)):       # "QAY200 R7M/78T" leader
+        return False
+    return True
+
+
+def layer_p(d, w, r):
+    pts = [(it[1].x, it[1].y) for it in d["items"] if it[0] in ("l", "c")]
+    if w == 0.72 and pts and all(abs(math.hypot(x - CX_PDF, y - CY_PDF) - 72.06) < 2.5 for x, y in pts):
+        return "RADIUS-PDF"
+    if r.x0 >= 332:
+        return "TRAILER"
+    return "CRANE-DETAIL" if w <= 0.24 else "CRANE"
+
+
+doc.layers.add("RADIUS-PDF", color=7)
+n_p = place([(204, 128, 373, 312), (333, 258, 370, 378)], keep_p, xp, layer_p)
+
+msp.add_leader([(PX - 5000, PY + 4900), (PX - 8200, PY + 8300), (PX - 13000, PY + 8300)],
                dimstyle="DIM125", dxfattribs={"layer": "TEXT"})
-T("Working radius: 7.0m/78.0T", p(-13000, 8450), 2.4)
+T("Working radius: 7.0m/78.0T", (PX - 13000, PY + 8450), 2.4)
 
-# slew ring
-C(p(0, 0), 1000, "CRANE-RED")
-C(p(0, 0), 850, "CRANE-RED")
-
-# carrier
-cx1, cx2, cw = -9800, 3100, 1450
-RECT(*p(cx1, -cw), *p(cx2, cw), "OUTRIGGER")
-RECT(*p(cx1 - 300, -cw + 100), *p(cx1, cw - 100), "OUTRIGGER")  # front bumper
-for x in (-8100, -5270, -3560, -1470, 245, 1960):
-    for s in (-1, 1):
-        RECT(*p(x - 550, s * 1230 - 220), *p(x + 550, s * 1230 + 220), "OUTRIGGER")
-        L(p(x, s * 1230 - 220), p(x, s * 1230 + 220), "OUTRIGGER")
-# front direction marks
-for y in (300, -300):
-    L(p(-13500, y), p(-11500, y), "CRANE-RED")
-# outriggers (span 8900 x 8300) with 2.5 m mats
-oxs = (-6150, 2750)
-for ox in oxs:
-    for s in (-1, 1):
-        L(p(ox - 150, s * cw), p(ox - 150, s * 4150), "OUTRIGGER")
-        L(p(ox + 150, s * cw), p(ox + 150, s * 4150), "OUTRIGGER")
-        RECT(*p(ox - 1250, s * 4150 - 1250), *p(ox + 1250, s * 4150 + 1250), "OUTRIGGER")
-        C(p(ox, s * 4150), 400, "OUTRIGGER")
-        C(p(ox, s * 4150), 200, "OUTRIGGER")
-# counterweight swing sector
-r1, r2, a = 3100, 5000, 32
-cw_pts = []
-for i in range(17):
-    t = math.radians(-a + 2 * a * i / 16)
-    cw_pts.append(p(r2 * math.cos(t), r2 * math.sin(t)))
-for i in range(17):
-    t = math.radians(a - 2 * a * i / 16)
-    cw_pts.append(p(r1 * math.cos(t), r1 * math.sin(t)))
-PL(cw_pts, "OUTRIGGER", close=True)
-h = msp.add_hatch(dxfattribs={"layer": "HATCH"})
-h.set_pattern_fill("ANSI31", scale=60)
-h.paths.add_polyline_path([(x, y) for x, y in cw_pts], is_closed=True)
-
-# trailer + HP heater (plan)
-ty = -7000
-tl1, tl2, tw = -5700, 6300, 1650
-PL([p(tl1, ty - tw), p(tl2, ty - tw), p(tl2, ty + tw), p(tl1, ty + tw)], "TRAILER", close=True)
-for i in range(6):
-    x = tl1 + 700 + i * 1650
-    for s in (-1, 1):
-        RECT(*p(x - 500, ty + s * 800 - 280), *p(x + 500, ty + s * 800 + 280), "TRAILER")
-for i in range(1, 7):
-    L(p(tl1 + i * 1710, ty - tw), p(tl1 + i * 1710, ty + tw), "TRAILER")
-# load capsule 11.0 m x 2.386 m
-lr = 1193
-cap = msp.add_lwpolyline([p(-5500 + lr, ty - lr), p(5500 - lr, ty - lr), p(5500 - lr, ty + lr),
-                          p(-5500 + lr, ty + lr)], close=True, dxfattribs={"layer": "LOAD", "lineweight": 35})
-cap.set_points([(*p(-5500 + lr, ty - lr), 0, 0, 0), (*p(5500 - lr, ty - lr), 0, 0, 1),
-                (*p(5500 - lr, ty + lr), 0, 0, 0), (*p(-5500 + lr, ty + lr), 0, 0, 1)], format="xyseb")
-L(p(-6000, ty), p(6000, ty), "CENTER")
-for x in (-4100, 4100):  # lifting points
-    C(p(x, ty), 220, "LOAD")
-    C(p(x, ty), 100, "LOAD")
-# drawbar and prime mover
-L(p(tl1, ty), p(-7600, ty + 300), "TRAILER")
-L(p(tl1, ty), p(-7600, ty - 300), "TRAILER")
-pm1, pm2 = -15300, -7600
-RECT(*p(pm1 + 2300, ty - 1150), *p(pm2, ty + 1150), "TRAILER")   # chassis
-RECT(*p(pm1, ty - 1250), *p(pm1 + 2300, ty + 1250), "TRAILER")   # cab
-RECT(*p(pm1 + 300, ty - 1000), *p(pm1 + 1900, ty + 1000), "TRAILER")
-for x in (pm1 + 1100, pm1 + 4600, pm1 + 6000):
-    for s in (-1, 1):
-        RECT(*p(x - 550, ty + s * 850 - 300), *p(x + 550, ty + s * 850 + 300), "TRAILER")
-
-# plan dimensions
-DIMH(p(oxs[0], 4150), p(oxs[1], 4150), PY + 8300)
-DIMV(p(oxs[1], 4150), p(oxs[1], -4150), PX + 7700)
-DIMV(p(oxs[1], -4150), p(oxs[1], ty + tw), PX + 7700)
+# outrigger pad centres in the PDF plan: x 234.3 / 322.8, y 170.8 / 272.6
+pa = xp(234.3, 272.6)   # front-left  -> after rotation: left / top
+pb = xp(234.3, 170.8)   # rear-left   -> right / top
+pc = xp(322.8, 170.8)   # rear-right  -> right / bottom
+trailer_top = xp(340.38, 203.9)[1]
+DIMH(pa, pb, PY + 8300, text="8900")
+DIMV(pb, pc, PX + 7700, text="8300")
+DIMV(pc, (pc[0], trailer_top), PX + 7700, text="1200")
+print("elevation entities", n_e, "plan entities", n_p)
+print("measured: elev jacks %.0f, trailer->jack %.0f, plan long %.0f, trans %.0f, pad->trailer %.0f" % (
+    jr - jl, jl - tr_edge, pb[0] - pa[0], pb[1] - pc[1], pc[1] - trailer_top))
 
 # ================================================================ LIFTING TABLE
 lx1, lx2 = px(48), px(164)
@@ -400,71 +365,7 @@ msp.add_leader([(lx1 + 6300, ry(3.2)), (lx1 + 6300, ry(4.6))], dimstyle="DIM125"
                dxfattribs={"layer": "TEXT"})
 A(((gx1 + gx2) / 2, ry(3.9)), 380, 200, 120, "TEXT")
 
-# ================================================================ LOAD CHART
-radii = ["3", "3.5", "4", "4.5", "5", "6", "7", "8", "9", "10", "12", "14", "16", "18", "20", "22", "24", "26"]
-booms = ["13.2", "17.7", "17.7", "22.2", "22.2", "22.2", "26.7", "26.7", "26.7", "31.2", "31.2", "31.2"]
-data = [
-    ["200"],
-    ["135", "120", "76"],
-    ["122", "116", "73", "115", "109", "52"],
-    ["115", "108", "70", "105", "102", "49.5", "95", "94", "52"],
-    ["109", "101", "67", "101", "96", "46.7", "92", "91", "49.8", "77", "76", "49"],
-    ["90", "89", "61", "87", "85.5", "41.4", "86", "85", "45.3", "70", "69.7", "45.6"],
-    ["79", "78", "56", "78", "77", "36.6", "77", "76", "41.3", "67", "64.6", "42"],
-    ["69", "68", "53", "67", "65.7", "33", "67", "66", "36.6", "65", "58.7", "38"],
-    ["61", "61", "48", "61", "57", "30.4", "61", "59", "33.4", "61", "53.6", "34.8"],
-    ["55", "54", "45", "54", "52.7", "28.3", "54", "53", "31", "54", "52.2", "32.7"],
-    ["", "48", "40", "47", "45.1", "24.4", "47", "46", "27", "51", "50", "28.6"],
-    ["", "38", "35", "41", "40.5", "21.7", "41", "40", "23.8", "43", "42", "25.7"],
-    ["", "", "", "35", "35.1", "19.2", "35.6", "34.6", "21.2", "36.8", "36.1", "22.9"],
-    ["", "", "", "29.5", "30", "17.2", "29.4", "28.1", "19.1", "31.5", "31.5", "20.8"],
-    ["", "", "", "", "", "", "24.6", "25.2", "17.5", "27.5", "27.5", "19.1"],
-    ["", "", "", "", "", "", "20.9", "20", "15.9", "24", "24", "17.6"],
-    ["", "", "", "", "", "", "", "", "", "20.5", "20.5", "16.2"],
-    ["", "", "", "", "", "", "", "", "", "18", "18", "15.1"],
-]
-gx0, gxe = px(250), px(478)
-gy0 = py(368)
-hh = 2 * (py(368) - py(375))
-rh = (gy0 - hh - py(510)) / len(radii)
-fw = (gxe - gx0) / 13
-T("Fully outrigger based on 8.3, swing 360° and counterweight of 64t", (gx0, py(363)), 2.4,
-  layer="CHART", align=TA.MIDDLE_LEFT)
-
-
-def fill(x1, y1, x2, y2, rgb):
-    hf = msp.add_hatch(dxfattribs={"layer": "CHART-FILL"})
-    hf.set_solid_fill(rgb=rgb)
-    hf.paths.add_polyline_path([(x1, y1), (x2, y1), (x2, y2), (x1, y2)], is_closed=True)
-
-
-ybot = gy0 - hh - rh * len(radii)
-fill(gx0, gy0 - hh, gxe, gy0, colors.RGB(68, 114, 196))
-fill(gx0, ybot, gx0 + fw, gy0 - hh, colors.RGB(68, 114, 196))
-for i in range(0, len(radii), 2):
-    y2 = gy0 - hh - i * rh
-    fill(gx0 + fw, y2 - rh, gxe, y2, colors.RGB(207, 220, 240))
-RECT(gx0, ybot, gxe, gy0, "CHART")
-L((gx0, gy0 - hh), (gxe, gy0 - hh), "CHART")
-for i in range(1, 13):
-    L((gx0 + i * fw, ybot), (gx0 + i * fw, gy0), "CHART")
-for i in range(1, len(radii)):
-    L((gx0, gy0 - hh - i * rh), (gxe, gy0 - hh - i * rh), "CHART")
-T("Boom", (gx0 + fw / 2, gy0 - hh * 0.3), 1.5, layer="CHART", align=TA.MIDDLE_CENTER, true_color=0xFFFFFF)
-T("length", (gx0 + fw / 2, gy0 - hh * 0.72), 1.5, layer="CHART", align=TA.MIDDLE_CENTER, true_color=0xFFFFFF)
-for j, b in enumerate(booms):
-    T(b, (gx0 + (j + 1.5) * fw, gy0 - hh * 0.3), 1.5, layer="CHART", align=TA.MIDDLE_CENTER,
-      true_color=0xFFFFFF)
-for i, r in enumerate(radii):
-    yc = gy0 - hh - (i + 0.5) * rh
-    T(r, (gx0 + fw / 2, yc), 1.5, layer="CHART", align=TA.MIDDLE_CENTER, true_color=0xFFFFFF)
-    for j, v in enumerate(data[i]):
-        if v:
-            T(v, (gx0 + (j + 1.5) * fw, yc), 1.5, layer="CHART", align=TA.MIDDLE_CENTER)
-# red marks: boom 17.7 column and radius 7 row
-RECT(gx0 + 2 * fw, gy0 - hh - 7 * rh, gx0 + 3 * fw, gy0, "CHART-MARK", lineweight=50)
-RECT(gx0, gy0 - hh - 7 * rh, gx0 + 3 * fw, gy0 - hh - 6 * rh, "CHART-MARK", lineweight=50)
 
 doc.set_modelspace_vport(height=H * 1.05, center=(W / 2, H / 2))
 doc.saveas(OUT)
-print("saved", OUT)
+print("saved", OUT, "entities:", len(msp))
